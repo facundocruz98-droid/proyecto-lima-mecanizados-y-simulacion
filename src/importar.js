@@ -8,6 +8,10 @@
  *  - Si trae "HISTORIAL EVENTOS (JSON)", se cargan esos eventos tal cual ocurrieron.
  *  - Si no, se arma un historial mínimo a partir del estado (ESTADO OPERATIVO o Estado).
  *  - Opcional: MATERIALES, lo que Compras tiene que recibir (uno por renglón o separados por ";").
+ *  - Opcional: PLAN DE FABRICACION (etapas separadas por "→" o ";"). Con el plan, los eventos
+ *    etapa_inicio / etapa_fin del historial arman el plan de cada pedido igual que en el Puesto de taller
+ *    (qué etapa está en curso, cuáles se completaron y a qué hora). Sin plan, se cargan como antes.
+ *  - En el historial, cada evento puede traer "usuario" (ej. "Operario 2") para registrarlo a su nombre.
  *
  * Los proyectos cancelados también se cargan (estado "Cancelado").
  */
@@ -35,6 +39,7 @@ const COLUMNAS = {
   detallePausa: ['ULTIMA DESCRIPCION DE PAUSA'],
   motivo: ['MOTIVO DE DEMORA'],
   materiales: ['MATERIALES', 'MATERIALES INDISPENSABLES', 'MATERIALES A RECIBIR'],
+  plan: ['PLAN DE FABRICACION', 'PLAN'],
 };
 const OBLIGATORIAS = ['id', 'ingreso', 'plazo', 'cliente', 'nombre'];
 const NOMBRE_COLUMNA = { id: 'ID', ingreso: 'FECHA IN', plazo: 'PLAZO ENTREGA', cliente: 'CLIENTE', nombre: 'NOMBRE PROY (o NOMBRE PROYECTO)' };
@@ -52,9 +57,11 @@ const TRANSICIONES = {
   cancelar: [['pendiente_mat', 'listo', 'en_proceso', 'pausado'], 'cancelado'],
 };
 const INFORMATIVOS = new Set(['recepcion_parcial', 'etapa', 'reprogramar']);
+const DE_ETAPA = new Set(['etapa_inicio', 'etapa_fin']); // solo se usan cuando el pedido tiene plan
 const ROL_DEL_EVENTO = {
   alta: 'Gerencia', reprogramar: 'Gerencia', recepcion: 'Compras', recepcion_parcial: 'Compras',
-  inicio: 'Operario', etapa: 'Operario', pausa: 'Operario', continuar: 'Operario', finalizar: 'Operario',
+  inicio: 'Operario', etapa: 'Operario', etapa_inicio: 'Operario', etapa_fin: 'Operario',
+  pausa: 'Operario', continuar: 'Operario', finalizar: 'Operario',
   cancelar: 'Gerencia',
 };
 
@@ -116,16 +123,18 @@ function ubicarTabla(libro) {
 }
 
 /** Eventos del JSON del Excel → eventos del sistema, validando que la historia sea coherente. */
-function eventosDelHistorial(crudo) {
+function eventosDelHistorial(crudo, conPlan = false) {
   let lista;
   try { lista = JSON.parse(crudo); } catch { return { error: 'el historial de eventos (JSON) no se puede leer' }; }
   if (!Array.isArray(lista)) return { error: 'el historial de eventos (JSON) no es una lista' };
   const eventos = [];
   for (const e of lista) {
     let tipo = textoCelda(e?.tipo).toLowerCase();
-    if (tipo === 'etapa_fin') continue;           // el sistema registra solo el cambio a la etapa nueva
-    if (tipo === 'etapa_inicio') tipo = 'etapa';
-    if (!TRANSICIONES[tipo] && !INFORMATIVOS.has(tipo)) continue;
+    if (!conPlan) {                                // sin plan: solo se registra el cambio a la etapa nueva
+      if (tipo === 'etapa_fin') continue;
+      if (tipo === 'etapa_inicio') tipo = 'etapa';
+    }
+    if (!TRANSICIONES[tipo] && !INFORMATIVOS.has(tipo) && !(conPlan && DE_ETAPA.has(tipo))) continue;
     const iso = textoCelda(e.fecha_hora);
     const instante = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? Date.parse(iso) : NaN;
     if (!Number.isFinite(instante)) return { error: 'hay eventos sin fecha y hora válidas en el historial' };
@@ -134,6 +143,7 @@ function eventosDelHistorial(crudo) {
     eventos.push({
       tipo, instante, etapa: textoCelda(e.etapa) || null, causa: tipo === 'pausa' ? causa : null,
       detalle: textoCelda(e.detalle) ? recortar(textoCelda(e.detalle), 300) : null,
+      usuario: textoCelda(e.usuario) || null,
     });
   }
   eventos.sort((a, b) => a.instante - b.instante);
@@ -146,7 +156,7 @@ function eventosDelHistorial(crudo) {
       if (!previos.includes(estado)) return { error: `el historial tiene "${e.tipo}" cuando el proyecto estaba "${reglas.ESTADOS[estado] ?? 'sin alta'}"` };
       estado = siguiente;
     }
-    if (e.etapa && ['inicio', 'etapa', 'pausa', 'continuar'].includes(e.tipo)) etapa = e.etapa;
+    if (e.etapa && ['inicio', 'etapa', 'etapa_inicio', 'pausa', 'continuar'].includes(e.tipo)) etapa = e.etapa;
   }
   return { eventos, estado, etapa };
 }
@@ -177,6 +187,46 @@ function eventosDelEstado(estado, f, ahora) {
     eventos.push({ tipo: 'cancelar', instante: momento(fin, 17, ahora), etapa: f.etapa || null, detalle: 'Cancelado (cargado desde Excel)' });
   }
   return eventos.map((e) => ({ etapa: null, causa: null, detalle: null, ...e, instante: Date.parse(e.instante) }));
+}
+
+/** Texto del plan ("Corte → Soldadura → Terminación") → lista de etapas, o null si no hay plan. */
+function leerPlan(texto) {
+  const etapas = textoCelda(texto).replace(/^Plan:\s*/i, '').split(/\s*(?:→|->|;|\r?\n)\s*/)
+    .map((e) => e.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  return etapas.length ? etapas : null;
+}
+
+/**
+ * Arma el plan de fabricación del pedido a partir de su historial: la primera etapa empieza con "inicio",
+ * las demás con "etapa_inicio", y cada una termina con su "etapa_fin". Si el pedido está finalizado,
+ * las etapas que no tengan hora de fin se cierran con la finalización (así el taller las ve completas).
+ */
+function armarPlan(etapas, historial) {
+  if (etapas.length > reglas.MAX_ETAPAS_PLAN) return { error: `el plan tiene más de ${reglas.MAX_ETAPAS_PLAN} etapas` };
+  if (etapas.some((e) => e.length > 40)) return { error: 'una etapa del plan tiene más de 40 letras' };
+  const claves = etapas.map((e) => e.toLocaleLowerCase('es'));
+  if (new Set(claves).size !== claves.length) return { error: 'el plan tiene etapas repetidas' };
+  const buscar = (tipo, etapa) => historial.eventos.find((e) => e.tipo === tipo && (e.etapa || '').toLocaleLowerCase('es') === etapa.toLocaleLowerCase('es'));
+  const inicio = historial.eventos.find((e) => e.tipo === 'inicio');
+  const final = historial.eventos.find((e) => e.tipo === 'finalizar');
+  const plan = etapas.map((nombre, i) => {
+    const desde = i === 0 ? inicio : buscar('etapa_inicio', nombre);
+    const hasta = buscar('etapa_fin', nombre);
+    let fin = hasta ? hasta.instante : null;
+    if (!fin && final && historial.estado === 'finalizado') fin = final.instante;
+    return { orden: i + 1, nombre, inicio: desde ? desde.instante : (fin ?? null), fin };
+  });
+  for (const [i, e] of plan.entries()) {
+    if (e.fin && !e.inicio) return { error: `la etapa "${e.nombre}" tiene fin pero no inicio` };
+    if (i > 0 && e.inicio && !plan[i - 1].fin) return { error: `la etapa "${e.nombre}" empieza antes de completar "${plan[i - 1].nombre}"` };
+  }
+  const enCurso = plan.find((e) => e.inicio && !e.fin);
+  const proxima = plan.find((e) => !e.inicio);
+  const etapaActual = (enCurso || proxima || plan[plan.length - 1]).nombre;
+  return {
+    plan: plan.map((e) => ({ ...e, inicio: e.inicio ? new Date(e.inicio).toISOString() : null, fin: e.fin ? new Date(e.fin).toISOString() : null })),
+    etapaActual,
+  };
 }
 
 /**
@@ -235,8 +285,13 @@ function analizarLibro(libro, { existentes, clientes, ahora }) {
 
     let historial;
     const json = textoCelda(celda('historial'));
+    let etapasPlan = leerPlan(celda('plan'));
+    if (!etapasPlan && json) {
+      const inicioConPlan = /"tipo"\s*:\s*"inicio"[^}]*"detalle"\s*:\s*"(Plan:[^"]+)"/.exec(json);
+      if (inicioConPlan) etapasPlan = leerPlan(inicioConPlan[1]);
+    }
     if (json) {
-      historial = eventosDelHistorial(json);
+      historial = eventosDelHistorial(json, Boolean(etapasPlan));
       if (historial.error) { omitir(historial.error); continue; }
     } else {
       const estado = textoEstado ? ESTADO_POR_TEXTO.get(textoEstado) : 'pendiente_mat';
@@ -244,6 +299,16 @@ function analizarLibro(libro, { existentes, clientes, ahora }) {
       historial = { eventos: eventosDelEstado(estado, f, ahora), estado, etapa: estado === 'pendiente_mat' || estado === 'listo' ? '' : (f.etapa || (estado === 'cancelado' ? '' : reglas.ETAPAS[0])) };
     }
     if (historial.eventos.some((e) => e.instante > ahora.getTime())) { omitir('el historial tiene eventos con fecha futura'); continue; }
+
+    // El plan solo vale para pedidos que ya arrancaron en el taller (los demás lo arman al iniciar).
+    let plan = [];
+    let etapaPlan = null;
+    if (etapasPlan && json && historial.eventos.some((e) => e.tipo === 'inicio')) {
+      const armado = armarPlan(etapasPlan, historial);
+      if (armado.error) { omitir(armado.error); continue; }
+      plan = armado.plan;
+      etapaPlan = armado.etapaActual;
+    }
 
     const codigo = partes.codigoCliente;
     if (!clientes.has(codigo) && !clientesNuevos.has(codigo)) clientesNuevos.set(codigo, f.cliente);
@@ -254,7 +319,9 @@ function analizarLibro(libro, { existentes, clientes, ahora }) {
       nombre: f.nombre, descripcion: f.descripcion, nro_presupuesto: '',
       aprobado: true, // la columna APROB del Excel ya no se usa
       materiales: f.materiales,
-      estado: historial.estado, etapa_actual: historial.estado === 'pendiente_mat' || historial.estado === 'listo' ? '' : historial.etapa,
+      estado: historial.estado,
+      etapa_actual: historial.estado === 'pendiente_mat' || historial.estado === 'listo' ? '' : (etapaPlan || historial.etapa),
+      plan,
       eventos: historial.eventos.map((e) => ({ ...e, fecha_hora: new Date(e.instante).toISOString(), rol: ROL_DEL_EVENTO[e.tipo] })),
     });
   }
@@ -271,4 +338,4 @@ function analizarLibro(libro, { existentes, clientes, ahora }) {
   };
 }
 
-module.exports = { analizarLibro, leerFecha, leerMateriales };
+module.exports = { analizarLibro, leerFecha, leerMateriales, leerPlan };

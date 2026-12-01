@@ -541,6 +541,13 @@ function crearServicios(db, { ahora = () => new Date() } = {}) {
 
     const usuarios = q.usuarios.all();
     const usuarioDe = (rol) => (usuarios.find((u) => u.rol === rol) || usuarios.find((u) => u.rol === 'Supervisor') || usuarios[0]).id;
+    // Si el evento dice quién lo hizo (ej. "Operario 2") y esa persona existe con el rol que corresponde, va a su nombre.
+    const quien = (e) => {
+      const nombre = (e.usuario || '').toLocaleLowerCase('es');
+      const persona = nombre && usuarios.find((u) => u.nombre.toLocaleLowerCase('es') === nombre && u.rol === e.rol);
+      return persona ? persona.id : usuarioDe(e.rol);
+    };
+    const insertarEtapa = db.prepare('INSERT INTO etapa_pedido (id_proyecto, orden, nombre, inicio, fin) VALUES (?, ?, ?, ?, ?)');
     transaccion(db, () => {
       // Los planes de los pedidos se reemplazan junto con los pedidos; el catálogo de etapas del taller se conserva.
       db.exec('DELETE FROM etapa_pedido; DELETE FROM evento; DELETE FROM material; DELETE FROM proyecto; DELETE FROM cliente;');
@@ -560,7 +567,12 @@ function crearServicios(db, { ahora = () => new Date() } = {}) {
           q.insertarMaterial.run(p.id, m, 1, recepcion ? 1 : 0, recepcion ? recepcion.fecha_hora : null);
         }
         for (const e of p.eventos) {
-          q.insertarEvento.run(p.id, e.tipo, e.fecha_hora, usuarioDe(e.rol), e.etapa, e.causa, e.detalle);
+          q.insertarEvento.run(p.id, e.tipo, e.fecha_hora, quien(e), e.etapa, e.causa, e.detalle);
+        }
+        // Plan de fabricación (pedidos que ya arrancaron): las etapas quedan como en el Puesto de taller.
+        for (const etapa of p.plan || []) {
+          insertarEtapa.run(p.id, etapa.orden, etapa.nombre, etapa.inicio, etapa.fin);
+          q.agregarAlCatalogo.run(etapa.nombre);
         }
       }
     });
