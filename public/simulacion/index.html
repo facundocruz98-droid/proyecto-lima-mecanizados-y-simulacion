@@ -94,6 +94,36 @@ body.vivo main{margin-top:14px}
 .ingreso[hidden]{display:none}
 .ingreso button{min-height:46px;border-radius:14px;border:0;background:var(--azul);color:#fff;font:700 15px Inter,sans-serif;cursor:pointer}
 .registro li.nuevo{background:var(--azul2)}
+/* ---- Pantalla grande (tele) ---- */
+.hud{position:absolute;left:12px;right:12px;bottom:12px;display:flex;justify-content:flex-end;align-items:flex-end;gap:12px;pointer-events:none}
+.hud>*{pointer-events:auto}
+.hud-info{display:none}
+.hud-ctl{display:flex;align-items:center;gap:6px;background:var(--card);padding:6px;border-radius:16px;box-shadow:0 4px 18px #0002;flex-wrap:wrap;justify-content:flex-end}
+.hud-ctl button{white-space:nowrap;min-width:44px;height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:700 16px Inter,sans-serif;cursor:pointer;padding:0 12px}
+.hud-ctl button:hover{background:var(--azul2)}
+.hud-ctl button:focus-visible{outline:3px solid var(--nar);outline-offset:2px}
+.hud-ctl #bGrande{background:var(--azul);border-color:var(--azul);color:#fff}
+.hud-ctl .sep{width:1px;height:28px;background:var(--line);margin:0 2px}
+.znivel{font:600 13px Inter,sans-serif;color:var(--soft);min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
+.solo-guia{display:none!important}
+.escena svg.moviendo{cursor:grabbing}
+body.tele .wrap{max-width:none;padding:0}
+body.tele header,body.tele .pasos,body.tele aside,body.tele .registro{display:none!important}
+body.tele main{display:block;margin:0}
+body.tele .escena{position:fixed;inset:0;border-radius:0;z-index:5;min-height:0;box-shadow:none}
+body.tele .escena svg{width:100vw;height:100vh;max-height:none!important;touch-action:none}
+.escena svg{user-select:none;-webkit-user-select:none}
+body.tele .hud{left:20px;right:20px;bottom:20px;justify-content:space-between}
+body.tele .hud-info{display:flex;flex-direction:column;align-items:flex-start;gap:6px;max-width:min(58vw,820px);background:var(--card);border-radius:20px;padding:16px 22px;box-shadow:0 4px 18px #0002}
+body.tele .hud-info b{font:800 clamp(20px,2.3vw,38px)/1.15 Archivo,sans-serif;text-wrap:balance}
+.hud-estado{display:flex;align-items:center;gap:8px;font:600 14px Inter,sans-serif;color:var(--soft)}
+.hud-estado i{width:10px;height:10px;border-radius:50%;background:var(--soft)}
+.hud-estado.ok{color:var(--ok)}.hud-estado.ok i{background:var(--ok);animation:latido 1.6s ease-in-out infinite}
+.hud-estado.mal{color:var(--mal)}.hud-estado.mal i{background:var(--mal)}
+body:not(.vivo) .hud-estado i{display:none}
+body.tele:not(.vivo) .solo-guia{display:inline-block!important}
+@media(max-width:600px){.hud-ctl{flex-wrap:nowrap;gap:4px}.hud-ctl .sep{display:none}.hud-ctl button{min-width:36px;height:40px;font-size:14px;padding:0 8px}body.tele .hud{flex-direction:column;align-items:stretch}body.tele .hud-info{max-width:none}.znivel{display:none}}
+
 body.vivo .escena svg{max-height:calc(100vh - 290px);margin:0 auto}
 body.vivo .registro{padding:12px 18px}body.vivo .registro>p{display:none}
 @media(min-width:981px){body.vivo .registro ol{grid-template-columns:repeat(2,1fr)}}
@@ -114,6 +144,14 @@ body.vivo .registro{padding:12px 18px}body.vivo .registro>p{display:none}
   <main>
     <section class="escena" aria-label="Planta de Lima Mecanizados">
       <svg id="planta" viewBox="50 30 1170 700" role="img" aria-label="Planta isométrica con oficina, compras, almacén y taller"></svg>
+      <div class="hud" id="hud">
+        <div class="hud-info" aria-live="polite"><span class="chip" id="hArea"></span><b id="hTitulo"></b><span class="hud-estado" id="hEstado"><i></i><span id="hEstadoTxt"></span></span></div>
+        <div class="hud-ctl" role="toolbar" aria-label="Controles de la vista">
+          <button id="hAnt" class="solo-guia" aria-label="Paso anterior">◀</button><button id="hAuto" class="solo-guia">▶ Auto</button><button id="hSig" class="solo-guia" aria-label="Paso siguiente">▶</button><span class="sep solo-guia"></span>
+          <button id="zMenos" aria-label="Achicar" title="Achicar (−)">−</button><span class="znivel" id="zNivel">100%</span><button id="zMas" aria-label="Agrandar" title="Agrandar (+)">+</button><button id="zReset" aria-label="Volver al tamaño original" title="Tamaño original (0)">⟲</button>
+          <span class="sep"></span><button id="bGrande" aria-label="Ver en pantalla grande" title="Pantalla grande (F)">⛶ Pantalla grande</button>
+        </div>
+      </div>
     </section>
     <aside>
       <div class="ctl">
@@ -726,6 +764,75 @@ $('mGuia').onclick=()=>setModo('guia');
 $('mVivo').onclick=()=>setModo('vivo');
 document.addEventListener('visibilitychange',()=>{if(modo==='vivo'&&document.visibilityState==='visible')mantenerPantallaPrendida();});
 if(location.hash==='#vivo'||new URLSearchParams(location.search).has('vivo'))setModo('vivo');
+
+
+// =====================================================================
+// PANTALLA GRANDE (tele): la planta ocupa toda la pantalla, con zoom y
+// una barra abajo que muestra el último movimiento y los controles.
+// =====================================================================
+const VB0=[50,30,1170,700];let zoom=1,vx=VB0[0]+VB0[2]/2,vy=VB0[1]+VB0[3]/2,pantallaCompletaPedida=false,bloqueoTele=null;
+function aplicarVista(){
+  zoom=Math.min(4,Math.max(1,zoom));
+  const w=VB0[2]/zoom,h=VB0[3]/zoom;
+  vx=Math.min(VB0[0]+VB0[2]-w/2,Math.max(VB0[0]+w/2,vx));
+  vy=Math.min(VB0[1]+VB0[3]-h/2,Math.max(VB0[1]+h/2,vy));
+  svg.setAttribute('viewBox',`${(vx-w/2).toFixed(1)} ${(vy-h/2).toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`);
+  $('zNivel').textContent=Math.round(zoom*100)+'%';
+}
+function puntoSVG(e){const m=svg.getScreenCTM();if(!m)return{x:vx,y:vy};const p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(m.inverse());}
+function zoomEn(factor,e){
+  const nuevo=Math.min(4,Math.max(1,zoom*factor));if(nuevo===zoom)return;
+  if(e){const p=puntoSVG(e);vx=p.x-(p.x-vx)*zoom/nuevo;vy=p.y-(p.y-vy)*zoom/nuevo;} // acerca hacia donde está el mouse
+  zoom=nuevo;aplicarVista();
+}
+function vistaInicial(){zoom=1;vx=VB0[0]+VB0[2]/2;vy=VB0[1]+VB0[3]/2;aplicarVista();}
+$('zMas').onclick=()=>zoomEn(1.25);
+$('zMenos').onclick=()=>zoomEn(1/1.25);
+$('zReset').onclick=vistaInicial;
+// Rueda del mouse: en pantalla grande siempre; en la vista normal, con Ctrl (para no trabar el scroll de la página).
+svg.addEventListener('wheel',e=>{if(!document.body.classList.contains('tele')&&!e.ctrlKey)return;e.preventDefault();zoomEn(e.deltaY<0?1.15:1/1.15,e);},{passive:false});
+// Arrastrar para mover la planta cuando está agrandada (mouse o dedo).
+let arrastre=null;
+svg.addEventListener('pointerdown',e=>{if(zoom<=1)return;arrastre={x:e.clientX,y:e.clientY,vx,vy};svg.setPointerCapture(e.pointerId);svg.classList.add('moviendo');});
+svg.addEventListener('pointermove',e=>{if(!arrastre)return;const m=svg.getScreenCTM();if(!m)return;vx=arrastre.vx-(e.clientX-arrastre.x)/m.a;vy=arrastre.vy-(e.clientY-arrastre.y)/m.d;aplicarVista();});
+const soltar=()=>{arrastre=null;svg.classList.remove('moviendo');};
+svg.addEventListener('pointerup',soltar);svg.addEventListener('pointercancel',soltar);
+
+// La barra de abajo repite el último movimiento (o el paso del recorrido) y el estado de la conexión.
+function copiarFicha(){
+  $('hArea').textContent=$('area').textContent;$('hTitulo').textContent=$('titulo').textContent;
+  const vivo=document.body.classList.contains('vivo');
+  $('hEstado').className='hud-estado '+(vivo?$('conexion').className.replace('conexion',''):'');
+  $('hEstadoTxt').textContent=vivo?$('conexionTxt').textContent:($('estado').textContent?'Estado del pedido: '+$('estado').textContent:'');
+  $('hAuto').textContent=$('auto').textContent;
+}
+new MutationObserver(copiarFicha).observe(document.querySelector('aside'),{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class']});
+$('hAnt').onclick=()=>$('ant').click();$('hSig').onclick=()=>$('sig').click();$('hAuto').onclick=()=>{$('auto').click();copiarFicha();};
+
+async function entrarTele(){
+  document.body.classList.add('tele');$('bGrande').innerHTML='✕ Salir';$('bGrande').setAttribute('aria-label','Salir de pantalla grande');
+  copiarFicha();
+  try{if(document.documentElement.requestFullscreen&&!document.fullscreenElement){await document.documentElement.requestFullscreen();pantallaCompletaPedida=true;}}catch{}
+  try{bloqueoTele=await navigator.wakeLock?.request('screen');}catch{}
+}
+function salirTele(){
+  document.body.classList.remove('tele');$('bGrande').innerHTML='⛶ Pantalla grande';$('bGrande').setAttribute('aria-label','Ver en pantalla grande');
+  if(document.fullscreenElement&&pantallaCompletaPedida)document.exitFullscreen?.().catch(()=>{});
+  pantallaCompletaPedida=false;bloqueoTele?.release?.();bloqueoTele=null;vistaInicial();
+}
+$('bGrande').onclick=()=>document.body.classList.contains('tele')?salirTele():entrarTele();
+// Si se sale de pantalla completa con Esc, también se sale de la pantalla grande.
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&pantallaCompletaPedida&&document.body.classList.contains('tele'))salirTele();});
+document.addEventListener('keydown',e=>{
+  if(e.target.closest('input,textarea'))return;
+  if(e.key==='f'||e.key==='F'){e.preventDefault();$('bGrande').click();}
+  else if(e.key==='+'||e.key==='='){zoomEn(1.25);}
+  else if(e.key==='-'){zoomEn(1/1.25);}
+  else if(e.key==='0'){vistaInicial();}
+  else if(e.key==='Escape'&&document.body.classList.contains('tele')&&!document.fullscreenElement){salirTele();}
+});
+aplicarVista();
+if(new URLSearchParams(location.search).has('tele'))entrarTele();
 
 }
 </script>
